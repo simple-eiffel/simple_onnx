@@ -31,10 +31,10 @@ feature -- Access
 			-- Does this provider require GPU?
 		do
 			Result := name.starts_with ("CUDA") or name.starts_with ("TensorRT") or
-					  name.starts_with ("MIGRAPHX")
+					  name.starts_with ("MIGRAPHX") or name.starts_with ("NvTensorRT")
 		ensure
 			definition: Result = (name.starts_with ("CUDA") or name.starts_with ("TensorRT") or
-								   name.starts_with ("MIGRAPHX"))
+								   name.starts_with ("MIGRAPHX") or name.starts_with ("NvTensorRT"))
 		end
 
 	is_cpu: BOOLEAN
@@ -54,6 +54,9 @@ feature -- Provider Constants
 	opencl_provider: STRING = "OpenCLExecutionProvider"
 	migraphx_provider: STRING = "MIGraphXExecutionProvider"
 	coreml_provider: STRING = "CoreMLExecutionProvider"
+	nv_tensorrt_rtx_provider: STRING = "NvTensorRTRTXExecutionProvider"
+			-- NVIDIA TensorRT for RTX, a plug-in provider: register its library with
+			-- `{ONNX_ENVIRONMENT}.register_provider_library' first.
 
 feature -- Validation
 
@@ -66,7 +69,8 @@ feature -- Validation
 					  a_name.same_string (directml_provider) or
 					  a_name.same_string (opencl_provider) or
 					  a_name.same_string (migraphx_provider) or
-					  a_name.same_string (coreml_provider)
+					  a_name.same_string (coreml_provider) or
+					  a_name.same_string (nv_tensorrt_rtx_provider)
 		ensure
 			definition: Result = (a_name.same_string (cpu_provider) or
 								   a_name.same_string (cuda_provider) or
@@ -74,7 +78,8 @@ feature -- Validation
 								   a_name.same_string (directml_provider) or
 								   a_name.same_string (opencl_provider) or
 								   a_name.same_string (migraphx_provider) or
-								   a_name.same_string (coreml_provider))
+								   a_name.same_string (coreml_provider) or
+								   a_name.same_string (nv_tensorrt_rtx_provider))
 		end
 
 invariant

@@ -55,6 +55,13 @@ feature {NONE} -- Initialization
 			-- Model tests
 			run_test (agent l_tests.test_model_creation, "test_model_creation")
 
+			-- Plug-in execution provider tests
+			run_test (agent l_tests.test_ep_devices_listed, "test_ep_devices_listed")
+			run_test (agent l_tests.test_register_missing_library_fails, "test_register_missing_library_fails")
+			run_test (agent l_tests.test_session_setters, "test_session_setters")
+			run_test (agent l_tests.test_execute_all_two_outputs, "test_execute_all_two_outputs")
+			run_test (agent l_tests.test_gpu_plugin_matches_processor, "test_gpu_plugin_matches_processor")
+
 			io.put_string ("%N======================%N")
 			io.put_string ("Results: " + passed.out + " passed, " + failed.out + " failed%N")
 		end

@@ -7,6 +7,7 @@ class
 
 create
 	make_success,
+	make_success_multi,
 	make_failure
 
 feature {NONE} -- Initialization
@@ -17,12 +18,35 @@ feature {NONE} -- Initialization
 			tensor_not_void: a_tensor /= Void
 		do
 			output_tensor := a_tensor
+			create output_tensors.make (1)
+			output_tensors.extend (a_tensor)
 			is_success := True
 			error_code := 0
 			error_message := ""
 		ensure
 			is_success_set: is_success
 			output_set: output_tensor = a_tensor
+			no_error: error_code = 0
+			one_output: output_tensors.count = 1 and then output_tensors.first = a_tensor
+		end
+
+	make_success_multi (a_tensors: ARRAYED_LIST [ONNX_TENSOR])
+			-- Create successful result holding every output in `a_tensors`, in order.
+			-- `output_tensor` is the first of them.
+		require
+			tensors_not_void: a_tensors /= Void
+			tensors_not_empty: not a_tensors.is_empty
+		do
+			output_tensor := a_tensors.first
+			create output_tensors.make (a_tensors.count)
+			output_tensors.append (a_tensors)
+			is_success := True
+			error_code := 0
+			error_message := ""
+		ensure
+			is_success_set: is_success
+			first_is_output: output_tensor = a_tensors.first
+			all_kept: output_tensors.count = a_tensors.count
 			no_error: error_code = 0
 		end
 
@@ -36,11 +60,13 @@ feature {NONE} -- Initialization
 			error_code := a_code
 			error_message := a_message.twin
 			output_tensor := Void
+			create output_tensors.make (0)
 		ensure
 			is_failure: not is_success
 			error_code_set: error_code = a_code
 			error_message_set: error_message.same_string (a_message)
 			no_output: output_tensor = Void
+			no_outputs: output_tensors.is_empty
 		end
 
 feature -- Access
@@ -50,6 +76,10 @@ feature -- Access
 
 	output_tensor: detachable ONNX_TENSOR
 			-- Output tensor (only if successful).
+
+	output_tensors: ARRAYED_LIST [ONNX_TENSOR]
+			-- Every output tensor, in the order requested (only if successful; empty otherwise).
+			-- The first is `output_tensor`.
 
 	error_code: INTEGER
 			-- Error code (0 = success, >0 = failure).
