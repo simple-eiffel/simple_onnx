@@ -22,6 +22,10 @@ feature {NONE} -- Initialization
 			optimization_level := 2
 			is_loaded := False
 			session_ptr := default_pointer
+			create provider_options.make (4)
+			create free_dimensions.make (4)
+			create config_entries.make (4)
+			cpu_fallback_allowed := True
 		ensure
 			model_set: model = a_model
 			env_set: environment = a_env
@@ -49,6 +53,64 @@ feature -- Access
 	session_ptr: POINTER
 			-- Native ONNX session pointer (OrtSession*).
 
+	ep_device: detachable ONNX_EP_DEVICE
+			-- The plug-in (or listed) device the session will run on; Void means the processor,
+			-- the default.
+
+	active_provider_name: STRING
+			-- Name of the execution provider the session runs on: the device's `ep_name' when
+			-- `use_ep_device' chose one, else "CPUExecutionProvider". Definitive after `load'.
+		do
+			if attached ep_device as al_device then
+				Result := al_device.ep_name.twin
+			else
+				Result := "CPUExecutionProvider"
+			end
+		ensure
+			result_not_empty: not Result.is_empty
+		end
+
+	is_strict: BOOLEAN
+			-- Must every node run on the chosen provider (no processor fallback)?
+		do
+			Result := not cpu_fallback_allowed
+		ensure
+			definition: Result = not cpu_fallback_allowed
+		end
+
+	cpu_fallback_allowed: BOOLEAN
+			-- May ONNX Runtime run nodes the chosen provider cannot take on the processor?
+			-- True by default.
+
+	last_error: detachable STRING_32
+			-- ONNX Runtime's own message when the last `load' failed; Void otherwise.
+
+	provider_option (a_key: STRING): detachable STRING
+			-- The value set for provider option `a_key', if any.
+		require
+			key_not_empty: not a_key.is_empty
+		do
+			Result := provider_options.item (a_key)
+		end
+
+	free_dimension (a_name: STRING): INTEGER_64
+			-- The value set for symbolic input dimension `a_name'; 0 when none.
+		require
+			name_not_empty: not a_name.is_empty
+		do
+			Result := free_dimensions.item (a_name)
+		ensure
+			non_negative: Result >= 0
+		end
+
+	config_entry (a_key: STRING): detachable STRING
+			-- The value set for session configuration entry `a_key', if any.
+		require
+			key_not_empty: not a_key.is_empty
+		do
+			Result := config_entries.item (a_key)
+		end
+
 feature -- Configuration
 
 	set_provider (a_provider: STRING)
@@ -74,6 +136,69 @@ feature -- Configuration
 			level_set: optimization_level = a_level
 		end
 
+feature -- Configuration: plug-in providers
+
+	use_ep_device (a_device: detachable ONNX_EP_DEVICE)
+			-- Run the session on `a_device' (from `{ONNX_ENVIRONMENT}.ep_devices').
+			-- Void means the processor, the default.
+		require
+			not_loaded: not is_loaded
+		do
+			ep_device := a_device
+		ensure
+			device_set: ep_device = a_device
+		end
+
+	set_provider_option (a_key, a_value: STRING)
+			-- Pass option `a_key' = `a_value' to the provider chosen by `use_ep_device'
+			-- (for example "nv_runtime_cache_path"). Applies only when a device is set.
+		require
+			not_loaded: not is_loaded
+			key_not_empty: not a_key.is_empty
+		do
+			provider_options.force (a_value.twin, a_key.twin)
+		ensure
+			option_set: attached provider_option (a_key) as al_value and then al_value.same_string (a_value)
+		end
+
+	set_free_dimension (a_name: STRING; a_value: INTEGER_64)
+			-- Pin the symbolic input dimension `a_name' to `a_value'. A plug-in engine build
+			-- fails without a value for every symbolic dimension.
+		require
+			not_loaded: not is_loaded
+			name_not_empty: not a_name.is_empty
+			value_positive: a_value > 0
+		do
+			free_dimensions.force (a_value, a_name.twin)
+		ensure
+			dimension_set: free_dimension (a_name) = a_value
+		end
+
+	set_config_entry (a_key, a_value: STRING)
+			-- Set the session configuration entry `a_key' to `a_value' (ONNX Runtime's
+			-- AddSessionConfigEntry).
+		require
+			not_loaded: not is_loaded
+			key_not_empty: not a_key.is_empty
+		do
+			config_entries.force (a_value.twin, a_key.twin)
+		ensure
+			entry_set: attached config_entry (a_key) as al_value and then al_value.same_string (a_value)
+		end
+
+	set_cpu_fallback_allowed (a_allowed: BOOLEAN)
+			-- Allow (the default) or forbid running nodes on the processor that the chosen
+			-- provider cannot take. False writes the entry "session.disable_cpu_ep_fallback=1"
+			-- at `load', so a session that cannot run wholly on the device fails to load.
+		require
+			not_loaded: not is_loaded
+		do
+			cpu_fallback_allowed := a_allowed
+		ensure
+			allowed_set: cpu_fallback_allowed = a_allowed
+			strict_is_opposite: is_strict = not a_allowed
+		end
+
 feature -- Lifecycle
 
 	load
@@ -83,11 +208,71 @@ feature -- Lifecycle
 			model_path_set: model.model_path /= Void
 		local
 			l_c_path: C_STRING
+			l_keep: ARRAYED_LIST [C_STRING]
+			l_provider_keys, l_provider_values, l_config_keys, l_config_values, l_dimension_names: ARRAYED_LIST [STRING]
+			l_dimension_values: MANAGED_POINTER
+			l_key_ptrs, l_value_ptrs, l_config_key_ptrs, l_config_value_ptrs, l_dimension_name_ptrs: MANAGED_POINTER
+			l_error: ONNX_ERROR_BUFFER
+			l_device: POINTER
+			i: INTEGER
 		do
+			last_error := Void
 			if environment.is_ready then
+				create l_keep.make (16)
 				create l_c_path.make (model.model_path)
+				create l_error.make
+				if attached ep_device as al_device then
+					l_device := al_device.handle
+				end
+				create l_provider_keys.make (provider_options.count)
+				create l_provider_values.make (provider_options.count)
+				if l_device /= default_pointer then
+					from provider_options.start until provider_options.after loop
+						l_provider_keys.extend (provider_options.key_for_iteration)
+						l_provider_values.extend (provider_options.item_for_iteration)
+						provider_options.forth
+					end
+				end
+				create l_config_keys.make (config_entries.count + 1)
+				create l_config_values.make (config_entries.count + 1)
+				from config_entries.start until config_entries.after loop
+					l_config_keys.extend (config_entries.key_for_iteration)
+					l_config_values.extend (config_entries.item_for_iteration)
+					config_entries.forth
+				end
+				if not cpu_fallback_allowed then
+					l_config_keys.extend ("session.disable_cpu_ep_fallback")
+					l_config_values.extend ("1")
+				end
+				create l_dimension_names.make (free_dimensions.count)
+				create l_dimension_values.make (free_dimensions.count.max (1) * 8)
+				i := 0
+				from free_dimensions.start until free_dimensions.after loop
+					l_dimension_names.extend (free_dimensions.key_for_iteration)
+					l_dimension_values.put_integer_64 (free_dimensions.item_for_iteration, i * 8)
+					i := i + 1
+					free_dimensions.forth
+				end
+				l_key_ptrs := pointer_array (l_provider_keys, l_keep)
+				l_value_ptrs := pointer_array (l_provider_values, l_keep)
+				l_config_key_ptrs := pointer_array (l_config_keys, l_keep)
+				l_config_value_ptrs := pointer_array (l_config_values, l_keep)
+				l_dimension_name_ptrs := pointer_array (l_dimension_names, l_keep)
 				session_ptr := c_create_session (environment.api_ptr, environment.env_ptr,
-					l_c_path.item, optimization_level)
+					l_c_path.item, optimization_level, l_device,
+					l_key_ptrs.item, l_value_ptrs.item, l_provider_keys.count,
+					l_dimension_name_ptrs.item, l_dimension_values.item, l_dimension_names.count,
+					l_config_key_ptrs.item, l_config_value_ptrs.item, l_config_keys.count,
+					l_error.item, l_error.capacity)
+				if session_ptr = default_pointer then
+					if l_error.is_empty then
+						last_error := "ONNX Runtime could not create the session"
+					else
+						last_error := l_error.text
+					end
+				end
+			else
+				last_error := "ONNX Runtime API is not available (an older onnxruntime.dll was loaded)"
 			end
 			is_loaded := (session_ptr /= default_pointer)
 			if is_loaded then
@@ -95,6 +280,8 @@ feature -- Lifecycle
 			end
 		ensure
 			loaded: is_loaded implies session_ptr /= default_pointer
+			error_when_not_loaded: (not is_loaded) implies last_error /= Void
+			no_error_when_loaded: is_loaded implies last_error = Void
 		end
 
 	unload
@@ -235,6 +422,87 @@ feature -- Inference: Multi-Input
 			result_not_void: Result /= Void
 		end
 
+feature -- Inference: all outputs
+
+	execute_all (a_inputs: ARRAYED_LIST [TUPLE [name: STRING; tensor: ONNX_TENSOR]];
+			a_output_names: ARRAYED_LIST [STRING]): ONNX_RESULT
+			-- Execute inference with multiple named inputs and return EVERY output named in
+			-- `a_output_names', in that order (`execute_multi' returns only the first).
+		require
+			session_loaded: is_loaded
+			inputs_not_empty: not a_inputs.is_empty
+			outputs_not_empty: not a_output_names.is_empty
+		local
+			l_values: MANAGED_POINTER
+			l_outputs: MANAGED_POINTER
+			l_input_names: ARRAYED_LIST [STRING]
+			l_keep: ARRAYED_LIST [C_STRING]
+			l_input_name_ptrs, l_output_name_ptrs: MANAGED_POINTER
+			l_tensors: ARRAYED_LIST [ONNX_TENSOR]
+			l_error: ONNX_ERROR_BUFFER
+			l_ort_value: POINTER
+			l_ptr_size, i: INTEGER
+			l_success: BOOLEAN
+		do
+			l_ptr_size := {PLATFORM}.pointer_bytes
+			create l_keep.make (a_inputs.count + a_output_names.count)
+			create l_input_names.make (a_inputs.count)
+			create l_values.make (a_inputs.count * l_ptr_size)
+			create l_outputs.make (a_output_names.count * l_ptr_size)
+			create l_error.make
+			l_success := True
+			from i := 1 until i > a_inputs.count loop
+				if attached a_inputs [i] as al_pair then
+					l_input_names.extend (al_pair.name)
+					l_ort_value := al_pair.tensor.to_ort_value (environment.api_ptr)
+					l_values.put_pointer (l_ort_value, (i - 1) * l_ptr_size)
+					if l_ort_value = default_pointer then
+						l_success := False
+					end
+				end
+				i := i + 1
+			end
+			l_input_name_ptrs := pointer_array (l_input_names, l_keep)
+			l_output_name_ptrs := pointer_array (a_output_names, l_keep)
+
+			if not l_success then
+				create Result.make_failure (1, "Failed to create input OrtValues")
+			elseif c_run_all (environment.api_ptr, session_ptr,
+					l_input_name_ptrs.item, l_values.item, a_inputs.count,
+					l_output_name_ptrs.item, a_output_names.count, l_outputs.item,
+					l_error.item, l_error.capacity) then
+				create l_tensors.make (a_output_names.count)
+				from i := 0 until i >= a_output_names.count loop
+					l_ort_value := l_outputs.read_pointer (i * l_ptr_size)
+					if l_ort_value /= default_pointer then
+						l_tensors.extend (create {ONNX_TENSOR}.make_from_ort_value (l_ort_value, environment.api_ptr))
+						c_release_value (environment.api_ptr, l_ort_value)
+					end
+					i := i + 1
+				end
+				if l_tensors.count = a_output_names.count then
+					create Result.make_success_multi (l_tensors)
+				else
+					create Result.make_failure (2, "ONNX Runtime returned fewer outputs than requested")
+				end
+			elseif l_error.is_empty then
+				create Result.make_failure (2, "All-outputs ONNX inference failed")
+			else
+				create Result.make_failure (2, l_error.text_8)
+			end
+
+			from i := 1 until i > a_inputs.count loop
+				l_ort_value := l_values.read_pointer ((i - 1) * l_ptr_size)
+				if l_ort_value /= default_pointer then
+					c_release_value (environment.api_ptr, l_ort_value)
+				end
+				i := i + 1
+			end
+		ensure
+			result_not_void: Result /= Void
+			success_has_every_output: Result.is_success implies Result.output_tensors.count = a_output_names.count
+		end
+
 feature -- Metadata
 
 	model_metadata: ONNX_MODEL
@@ -246,48 +514,62 @@ feature -- Metadata
 			result_same: Result = model
 		end
 
+feature {NONE} -- Implementation
+
+	provider_options: HASH_TABLE [STRING, STRING]
+			-- Options for the provider `ep_device' selects, by key.
+
+	free_dimensions: HASH_TABLE [INTEGER_64, STRING]
+			-- Values pinned for symbolic input dimensions, by name.
+
+	config_entries: HASH_TABLE [STRING, STRING]
+			-- Session configuration entries, by key.
+
+	pointer_array (a_strings: ARRAYED_LIST [STRING]; a_keep: ARRAYED_LIST [C_STRING]): MANAGED_POINTER
+			-- A C array of `a_strings' as NUL-terminated C strings (never smaller than one slot).
+			-- The C strings are added to `a_keep', which must stay alive until the C call ends.
+		local
+			l_c_string: C_STRING
+			i, l_size: INTEGER
+		do
+			l_size := {PLATFORM}.pointer_bytes
+			create Result.make (a_strings.count.max (1) * l_size)
+			from i := 1 until i > a_strings.count loop
+				create l_c_string.make (a_strings [i])
+				a_keep.extend (l_c_string)
+				Result.put_pointer (l_c_string.item, (i - 1) * l_size)
+				i := i + 1
+			end
+		ensure
+			result_not_void: Result /= Void
+		end
+
 feature {NONE} -- C externals
 
-	c_create_session (a_api: POINTER; a_env: POINTER; a_path: POINTER; a_opt_level: INTEGER): POINTER
-			-- Create OrtSession* from model file path.
+	c_create_session (a_api: POINTER; a_env: POINTER; a_path: POINTER; a_opt_level: INTEGER;
+			a_device: POINTER; a_provider_keys: POINTER; a_provider_values: POINTER; a_provider_count: INTEGER;
+			a_dimension_names: POINTER; a_dimension_values: POINTER; a_dimension_count: INTEGER;
+			a_config_keys: POINTER; a_config_values: POINTER; a_config_count: INTEGER;
+			a_error: POINTER; a_error_capacity: INTEGER): POINTER
+			-- Create OrtSession* from model file path with every option the caller set:
+			-- pinned dimensions, configuration entries, and (when `a_device' is not null) the
+			-- provider device with its options. ONNX Runtime's message goes into `a_error'.
 			-- MARKED `blocking': loading a large model takes seconds, and a collection
 			-- waits for every thread in an unmarked C call, so every other processor froze
 			-- with it (2026-10-11: simple_prompter's window stopped for 5 seconds while
 			-- BiRefNet's 973 MB loaded). Fleet law (simple_console 2026-09-02): a C external
-			-- that waits must be marked `C blocking'. Safe: every argument is C memory.
+			-- that waits must be marked `C blocking'. Safe: every argument is C memory
+			-- (C_STRING, MANAGED_POINTER, ONNX_ERROR_BUFFER, a device owned by the environment).
 		external
-			"C blocking inline use %"onnx_path.h%""
+			"C blocking inline use %"onnx_plugin.h%""
 		alias
 			"[
-				const OrtApi* api = (const OrtApi*)$a_api;
-				OrtSessionOptions* opts = NULL;
-				OrtSession* session = NULL;
-				OrtStatus* status;
-
-				status = api->CreateSessionOptions(&opts);
-				if (status != NULL) {
-					api->ReleaseStatus(status);
-					return (EIF_POINTER)0;
-				}
-
-				/* Set optimization level */
-				GraphOptimizationLevel level = ORT_ENABLE_EXTENDED;
-				switch ($a_opt_level) {
-					case 0: level = ORT_DISABLE_ALL; break;
-					case 1: level = ORT_ENABLE_BASIC; break;
-					case 2: level = ORT_ENABLE_EXTENDED; break;
-					default: level = ORT_ENABLE_ALL; break;
-				}
-				api->SetSessionGraphOptimizationLevel(opts, level);
-
-				status = onnx_create_session(api, (OrtEnv*)$a_env, (const char*)$a_path, opts, &session);
-				api->ReleaseSessionOptions(opts);
-
-				if (status != NULL) {
-					api->ReleaseStatus(status);
-					return (EIF_POINTER)0;
-				}
-				return (EIF_POINTER)session;
+				return (EIF_POINTER)onnx_create_session_ex((const OrtApi*)$a_api, (OrtEnv*)$a_env,
+					(const char*)$a_path, (int)$a_opt_level, (const void*)$a_device,
+					(const char**)$a_provider_keys, (const char**)$a_provider_values, (int)$a_provider_count,
+					(const char**)$a_dimension_names, (const int64_t*)$a_dimension_values, (int)$a_dimension_count,
+					(const char**)$a_config_keys, (const char**)$a_config_values, (int)$a_config_count,
+					(char*)$a_error, (int)$a_error_capacity);
 			]"
 		end
 
@@ -366,6 +648,25 @@ feature {NONE} -- C externals
 					free(outputs);
 					return (EIF_POINTER)first_out;
 				}
+			]"
+		end
+
+	c_run_all (a_api: POINTER; a_session: POINTER;
+			a_input_names: POINTER; a_input_values: POINTER; a_input_count: INTEGER;
+			a_output_names: POINTER; a_output_count: INTEGER; a_outputs: POINTER;
+			a_error: POINTER; a_error_capacity: INTEGER): BOOLEAN
+			-- Run inference and store EVERY requested output in `a_outputs' (one OrtValue* per
+			-- name). True on success; on failure ONNX Runtime's message goes into `a_error'.
+			-- MARKED `blocking' (see `c_run_single'). Safe: the name and value arrays and the
+			-- output array are MANAGED_POINTER memory, and each input's data is staged in C memory.
+		external
+			"C blocking inline use %"onnx_plugin.h%""
+		alias
+			"[
+				return (EIF_BOOLEAN)onnx_run_all((const OrtApi*)$a_api, (OrtSession*)$a_session,
+					(const char**)$a_input_names, (const OrtValue**)$a_input_values, (int)$a_input_count,
+					(const char**)$a_output_names, (int)$a_output_count, (OrtValue**)$a_outputs,
+					(char*)$a_error, (int)$a_error_capacity);
 			]"
 		end
 

@@ -311,4 +311,237 @@ feature -- Tests: Environment
 			assert ("environment ready", l_onnx.environment.is_ready)
 		end
 
+feature -- Tests: plug-in execution providers
+
+	test_ep_devices_listed
+			-- ONNX Runtime lists its built-in device, and `available_providers' carries every device's provider name.
+		local
+			l_onnx: SIMPLE_ONNX
+			l_cpu: detachable ONNX_EP_DEVICE
+		do
+			create l_onnx.make
+			assert ("plug-in API compiled in", l_onnx.environment.supports_plugin_providers)
+			assert ("devices listed", not l_onnx.environment.ep_devices.is_empty)
+			l_cpu := l_onnx.environment.ep_device_named ("CPUExecutionProvider")
+			assert ("processor device listed", l_cpu /= Void)
+			if attached l_cpu as al_cpu then
+				assert ("device runs on a processor", al_cpu.is_cpu and not al_cpu.is_gpu and not al_cpu.is_npu)
+			end
+			assert ("device names are available providers",
+				across l_onnx.environment.ep_devices as ic all l_onnx.environment.available_providers.has (ic.ep_name) end)
+			assert ("unknown device not found", l_onnx.environment.ep_device_named ("NoSuchExecutionProvider") = Void)
+		end
+
+	test_register_missing_library_fails
+			-- Registering a library that does not exist fails cleanly and keeps ONNX Runtime's message.
+		local
+			l_onnx: SIMPLE_ONNX
+			l_before: INTEGER
+		do
+			create l_onnx.make
+			l_before := l_onnx.environment.ep_devices.count
+			l_onnx.environment.register_provider_library ("missing_plugin", "/simple_onnx_no_such_folder/missing_plugin.dll")
+			assert ("registration failed", not l_onnx.environment.last_call_succeeded)
+			assert ("message kept", attached l_onnx.environment.last_error as al_error and then not al_error.is_empty)
+			assert ("not registered", not l_onnx.environment.is_registered ("missing_plugin"))
+			assert ("no libraries registered", l_onnx.environment.registered_libraries.is_empty)
+			assert ("devices unchanged", l_onnx.environment.ep_devices.count = l_before)
+			assert ("environment still ready", l_onnx.environment.is_ready)
+		end
+
+	test_session_setters
+			-- The new session setters keep their postconditions, and a failed load keeps ONNX Runtime's message.
+		local
+			l_onnx: SIMPLE_ONNX
+			l_session: ONNX_SESSION
+		do
+			create l_onnx.make
+			create l_session.make (create {ONNX_MODEL}.make ("simple_onnx_no_such_model.onnx"), l_onnx.environment)
+			assert ("default: device is the processor", l_session.ep_device = Void)
+			assert ("default: provider name", l_session.active_provider_name.same_string ("CPUExecutionProvider"))
+			assert ("default: fallback allowed", l_session.cpu_fallback_allowed and not l_session.is_strict)
+			assert ("default: no error", l_session.last_error = Void)
+
+			l_session.set_provider_option ("nv_runtime_cache_path", "cache")
+			assert ("option kept", attached l_session.provider_option ("nv_runtime_cache_path") as al_option and then al_option.same_string ("cache"))
+			assert ("other option absent", l_session.provider_option ("other") = Void)
+			l_session.set_free_dimension ("windows", 1)
+			l_session.set_free_dimension ("frames", 1500)
+			assert ("dimension kept", l_session.free_dimension ("windows") = 1 and l_session.free_dimension ("frames") = 1500)
+			assert ("unset dimension is 0", l_session.free_dimension ("batch") = 0)
+			l_session.set_free_dimension ("windows", 2)
+			assert ("dimension replaced", l_session.free_dimension ("windows") = 2)
+			l_session.set_config_entry ("session.use_env_allocators", "1")
+			assert ("entry kept", attached l_session.config_entry ("session.use_env_allocators") as al_entry and then al_entry.same_string ("1"))
+			l_session.set_cpu_fallback_allowed (False)
+			assert ("strict", l_session.is_strict and not l_session.cpu_fallback_allowed)
+			l_session.set_cpu_fallback_allowed (True)
+			assert ("not strict", not l_session.is_strict)
+
+			if attached l_onnx.environment.ep_device_named ("CPUExecutionProvider") as al_cpu then
+				l_session.use_ep_device (al_cpu)
+				assert ("device set", l_session.ep_device = al_cpu)
+				assert ("active provider is the device's", l_session.active_provider_name.same_string (al_cpu.ep_name))
+				l_session.use_ep_device (Void)
+				assert ("device cleared", l_session.ep_device = Void)
+			end
+
+			l_session.load
+			assert ("missing model does not load", not l_session.is_loaded)
+			assert ("load keeps the message", attached l_session.last_error as al_error and then not al_error.is_empty)
+		end
+
+	test_execute_all_two_outputs
+			-- `execute_all' returns both outputs of Beat This!, `execute_multi' still only the first.
+			-- Needs SIMPLE_ONNX_TEST_BEAT_MODEL; otherwise prints SKIPPED.
+		local
+			l_onnx: SIMPLE_ONNX
+			l_session: ONNX_SESSION
+			l_result, l_first: ONNX_RESULT
+		do
+			if attached environment_value ("SIMPLE_ONNX_TEST_BEAT_MODEL") as al_model then
+				create l_onnx.make
+				l_session := beat_session (l_onnx, al_model.to_string_8)
+				l_session.load
+				assert ("model loads", l_session.is_loaded)
+				assert ("provider is the processor", l_session.active_provider_name.same_string ("CPUExecutionProvider"))
+				l_result := l_session.execute_all (beat_inputs (l_onnx), <<"beat", "downbeat">>)
+				assert ("run succeeded", l_result.is_success)
+				assert ("two outputs", l_result.output_tensors.count = 2)
+				assert ("first output is output_tensor", l_result.output_tensor = l_result.output_tensors.first)
+				assert ("outputs have data", l_result.output_tensors.first.to_array.count > 0 and l_result.output_tensors.last.to_array.count > 0)
+				assert ("one output requested, one returned", l_session.execute_all (beat_inputs (l_onnx), <<"downbeat">>).output_tensors.count = 1)
+				l_first := l_session.execute_multi (beat_inputs (l_onnx), <<"beat", "downbeat">>)
+				assert ("execute_multi still returns the first", l_first.is_success and l_first.output_tensors.count = 1)
+				l_session.unload
+			else
+				io.put_string ("  SKIPPED: SIMPLE_ONNX_TEST_BEAT_MODEL not set%N")
+			end
+		end
+
+	test_gpu_plugin_matches_processor
+			-- The TensorRT for RTX plug-in runs Beat This! strictly on the GPU and matches the processor
+			-- within 1 percent of its peak. Needs SIMPLE_ONNX_TRT_RTX_DIR (the plug-in folder) and
+			-- SIMPLE_ONNX_TEST_BEAT_MODEL; otherwise prints SKIPPED.
+		local
+			l_onnx: SIMPLE_ONNX
+			l_cpu_session, l_gpu_session: ONNX_SESSION
+			l_cpu_result, l_gpu_result: ONNX_RESULT
+			l_dll: STRING_32
+			i: INTEGER
+		do
+			if attached environment_value ("SIMPLE_ONNX_TRT_RTX_DIR") as al_dir and then attached environment_value ("SIMPLE_ONNX_TEST_BEAT_MODEL") as al_model then
+				create l_onnx.make
+				l_cpu_session := beat_session (l_onnx, al_model.to_string_8)
+				l_cpu_session.load
+				assert ("processor model loads", l_cpu_session.is_loaded)
+				l_cpu_result := l_cpu_session.execute_all (beat_inputs (l_onnx), <<"beat", "downbeat">>)
+				assert ("processor run succeeded", l_cpu_result.is_success)
+				l_cpu_session.unload
+
+				l_dll := (create {PATH}.make_from_string (al_dir)).extended ("onnxruntime_providers_nv_tensorrt_rtx.dll").name
+				l_onnx.environment.register_provider_library ("NvTensorRTRTXExecutionProvider", l_dll)
+				if not l_onnx.environment.last_call_succeeded and then attached l_onnx.environment.last_error as al_error then
+					io.put_string ("  register failed: " + al_error.to_string_8 + "%N")
+				end
+				assert ("plug-in registered", l_onnx.environment.last_call_succeeded)
+				assert ("provider now available", l_onnx.environment.is_provider_available ("NvTensorRTRTXExecutionProvider"))
+				assert ("device listed", attached l_onnx.environment.ep_device_named ("NvTensorRTRTXExecutionProvider") as al_device and then al_device.is_gpu)
+				if attached l_onnx.environment.ep_device_named ("NvTensorRTRTXExecutionProvider") as al_device then
+					l_gpu_session := beat_session (l_onnx, al_model.to_string_8)
+					l_gpu_session.use_ep_device (al_device)
+					l_gpu_session.set_cpu_fallback_allowed (False)
+					l_gpu_session.load
+					if not l_gpu_session.is_loaded and then attached l_gpu_session.last_error as al_load_error then
+						io.put_string ("  GPU load failed: " + al_load_error.to_string_8 + "%N")
+					end
+					assert ("GPU session loads without fallback", l_gpu_session.is_loaded)
+					assert ("strict", l_gpu_session.is_strict)
+					assert ("active provider is the plug-in", l_gpu_session.active_provider_name.same_string ("NvTensorRTRTXExecutionProvider"))
+					l_gpu_result := l_gpu_session.execute_all (beat_inputs (l_onnx), <<"beat", "downbeat">>)
+					assert ("GPU run succeeded", l_gpu_result.is_success)
+					assert ("two outputs", l_gpu_result.output_tensors.count = 2)
+					from i := 1 until i > 2 loop
+						io.put_string ("  output " + i.out + ": largest difference "
+							+ (relative_difference (l_cpu_result.output_tensors [i], l_gpu_result.output_tensors [i]) * 100).out + " percent of the processor peak%N")
+						assert ("GPU matches processor within 1 percent", relative_difference (l_cpu_result.output_tensors [i], l_gpu_result.output_tensors [i]) <= 0.01)
+						i := i + 1
+					end
+					l_gpu_session.unload
+				end
+				l_onnx.environment.unregister_provider_library ("NvTensorRTRTXExecutionProvider")
+				assert ("plug-in unregistered", l_onnx.environment.last_call_succeeded and not l_onnx.environment.is_registered ("NvTensorRTRTXExecutionProvider"))
+			else
+				io.put_string ("  SKIPPED: SIMPLE_ONNX_TRT_RTX_DIR or SIMPLE_ONNX_TEST_BEAT_MODEL not set%N")
+			end
+		end
+
+feature {NONE} -- Plug-in test support
+
+	environment_value (a_name: STRING): detachable STRING_32
+			-- The value of environment variable `a_name', if set and not empty.
+		do
+			Result := (create {EXECUTION_ENVIRONMENT}).item (a_name)
+			if attached Result as al_value and then al_value.is_empty then
+				Result := Void
+			end
+		end
+
+	beat_session (a_onnx: SIMPLE_ONNX; a_path: STRING): ONNX_SESSION
+			-- An unloaded session on the Beat This! model at `a_path', its two symbolic dimensions pinned.
+		do
+			create Result.make (create {ONNX_MODEL}.make (a_path), a_onnx.environment)
+			Result.set_free_dimension ("windows", 1)
+			Result.set_free_dimension ("frames", 1500)
+		end
+
+	beat_inputs (a_onnx: SIMPLE_ONNX): ARRAYED_LIST [TUPLE [name: STRING; tensor: ONNX_TENSOR]]
+			-- The model's one input, `spect' [1, 1500, 128], filled with a fixed pseudo-random signal.
+		local
+			l_tensor: ONNX_TENSOR
+			l_data: ARRAY [REAL_32]
+			l_seed: NATURAL_32
+			l_math: DOUBLE_MATH
+			l_noise: REAL_64
+			i: INTEGER
+		do
+			l_tensor := a_onnx.create_tensor_float32 (a_onnx.create_shape (<<1, 1500, 128>>))
+			create l_data.make_filled (0, 1, 1500 * 128)
+			create l_math
+			l_seed := 12345
+			from i := 1 until i > l_data.count loop
+				l_seed := l_seed * 1664525 + 1013904223
+				l_noise := ((l_seed |>> 8) & 0xFFFF).to_real_64 / 65535.0 - 0.5
+				l_data [i] := (0.5 * l_math.sine ((i - 1) * 0.001) + 0.2 * l_noise + 2.0).truncated_to_real
+				i := i + 1
+			end
+			l_tensor.set_data_from_array (l_data)
+			create Result.make (1)
+			Result.extend (["spect", l_tensor])
+		end
+
+	relative_difference (a_reference, a_other: ONNX_TENSOR): REAL_64
+			-- Largest absolute difference between the two outputs, as a fraction of the reference's peak.
+		require
+			same_size: a_reference.to_array.count = a_other.to_array.count
+		local
+			l_reference, l_other: ARRAY [REAL_32]
+			l_peak, l_largest, l_difference: REAL_64
+			i: INTEGER
+		do
+			l_reference := a_reference.to_array
+			l_other := a_other.to_array
+			from i := 1 until i > l_reference.count loop
+				l_peak := l_peak.max (l_reference [i].to_double.abs)
+				l_difference := (l_reference [i].to_double - l_other [i].to_double).abs
+				l_largest := l_largest.max (l_difference)
+				i := i + 1
+			end
+			if l_peak > 0 then
+				Result := l_largest / l_peak
+			else
+				Result := l_largest
+			end
+		end
+
 end

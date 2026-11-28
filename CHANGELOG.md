@@ -2,6 +2,40 @@
 
 All notable changes to this project will be documented in this file.
 
+## [1.3.0] - 2026-11-28
+
+### Added
+- Plug-in execution providers (ONNX Runtime 1.22 API), proved by the simple_drums spikes with
+  NVIDIA's TensorRT for RTX plug-in (about 30 times faster than the processor on an RTX 5070 Ti,
+  output within 0.13 percent of the processor's).
+  - New class `ONNX_EP_DEVICE`: one device as ONNX Runtime reports it (`ep_name`, `ep_vendor`,
+    `device_vendor`, `device_type`, `is_cpu`, `is_gpu`, `is_npu`).
+  - `ONNX_ENVIRONMENT`: `register_provider_library` (on Windows first calls `SetDllDirectoryW`
+    with the library's folder, a process-wide setting), `unregister_provider_library`,
+    `is_registered`, `registered_libraries`, `ep_devices`, `ep_device_named`,
+    `supports_plugin_providers`, `last_call_succeeded`, `last_error`. `available_providers` now
+    also lists every device's provider name.
+  - `ONNX_SESSION`: `use_ep_device`, `set_provider_option`, `set_free_dimension`,
+    `set_config_entry`, `set_cpu_fallback_allowed`, `is_strict`, `active_provider_name`,
+    `last_error`, and `execute_all`, which returns every requested output.
+  - `ONNX_RESULT.output_tensors` and `make_success_multi`; `output_tensor` stays the first.
+  - `ONNX_PROVIDER.nv_tensorrt_rtx_provider`, accepted by `is_valid_provider` and counted by
+    `requires_gpu`.
+  - `ONNX_ERROR_BUFFER`: the C buffer ONNX Runtime's messages are copied into.
+  - Clib/onnx_plugin.h holds the C helpers. Where the headers are older than API version 22 they
+    are stubs, `supports_plugin_providers` is False and the new calls fail with "not supported
+    by this ONNX Runtime".
+- Tests: devices listed, a missing library fails cleanly, session setters, `execute_all` on
+  Beat This! (two outputs), and a GPU run compared with the processor. The last two need
+  `SIMPLE_ONNX_TEST_BEAT_MODEL` and (GPU) `SIMPLE_ONNX_TRT_RTX_DIR`; they print SKIPPED without.
+
+### Changed
+- `ONNX_SESSION.load` keeps ONNX Runtime's own message in `last_error` when it fails (it was
+  swallowed) and applies the new session settings. It behaves as before for callers that set
+  none. Its postcondition now also says `is_loaded` implies no `last_error`, and not loaded
+  implies one.
+- `ONNX_PROVIDER.requires_gpu` is True for `NvTensorRT*` names.
+
 ## [1.2.0] - 2026-11-26
 
 ### Changed
