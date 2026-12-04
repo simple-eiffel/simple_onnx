@@ -30,7 +30,7 @@
 				<platform value="unix"/>
 			</condition>
 		</external_cflag>
-		<external_linker_flag value="-L/opt/onnxruntime/lib -lonnxruntime">
+		<external_linker_flag value="-L/opt/onnxruntime/lib -lonnxruntime -Wl,-rpath,/opt/onnxruntime/lib">
 			<condition>
 				<platform value="unix"/>
 			</condition>

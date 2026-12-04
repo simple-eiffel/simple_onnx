@@ -2,6 +2,17 @@
 
 All notable changes to this project will be documented in this file.
 
+## [1.3.1] - 2026-12-03
+
+### Fixed
+- Linux: the library's linker flag now records ONNX Runtime's folder (`-Wl,-rpath,/opt/onnxruntime/lib`),
+  so a program built with simple_onnx finds `libonnxruntime.so.1` when it starts. Without it a client
+  (simple_drums) failed at load: "libonnxruntime.so.1: cannot open shared object file".
+- `ONNX_TENSOR`: the four ONNX Runtime calls that read an output's rank, element type, element count
+  and dimensions now check the status they return (releasing it, and reporting 0 or zeros on a
+  failure) instead of ignoring it. GCC warned about each (`-Wunused-result`), and a failing call
+  leaked its status.
+
 ## [1.3.0] - 2026-11-28
 
 ### Added

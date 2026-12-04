@@ -15,7 +15,7 @@ Part of the [Simple Eiffel](https://github.com/simple-eiffel) ecosystem.
 
 ## Status
 
-✅ **Production Ready** — v1.3.0
+✅ **Production Ready** — v1.3.1
 - 14+ tests passing, 100% pass rate
 - Type-safe tensor manipulation, multi-execution providers, SCOOP compatible
 - Design by Contract throughout (91+ contract clauses)
