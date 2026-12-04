@@ -505,7 +505,11 @@ feature {NONE} -- C externals: OrtValue reading
 					api->ReleaseTypeInfo(type_info);
 					return (EIF_INTEGER)0;
 				}
-				api->GetDimensionsCount(tensor_info, &rank);
+				status = api->GetDimensionsCount(tensor_info, &rank);
+				if (status != NULL) {
+					api->ReleaseStatus(status);
+					rank = 0;
+				}
 				api->ReleaseTypeInfo(type_info);
 				return (EIF_INTEGER)rank;
 			]"
@@ -533,7 +537,11 @@ feature {NONE} -- C externals: OrtValue reading
 					api->ReleaseTypeInfo(type_info);
 					return (EIF_INTEGER)0;
 				}
-				api->GetTensorElementType(tensor_info, &type_id);
+				status = api->GetTensorElementType(tensor_info, &type_id);
+				if (status != NULL) {
+					api->ReleaseStatus(status);
+					type_id = ONNX_TENSOR_ELEMENT_DATA_TYPE_UNDEFINED;
+				}
 				api->ReleaseTypeInfo(type_info);
 				return (EIF_INTEGER)type_id;
 			]"
@@ -561,7 +569,11 @@ feature {NONE} -- C externals: OrtValue reading
 					api->ReleaseTypeInfo(type_info);
 					return (EIF_INTEGER)0;
 				}
-				api->GetTensorShapeElementCount(tensor_info, &count);
+				status = api->GetTensorShapeElementCount(tensor_info, &count);
+				if (status != NULL) {
+					api->ReleaseStatus(status);
+					count = 0;
+				}
 				api->ReleaseTypeInfo(type_info);
 				return (EIF_INTEGER)count;
 			]"
@@ -570,7 +582,7 @@ feature {NONE} -- C externals: OrtValue reading
 	c_get_ort_value_dims (a_api: POINTER; a_value: POINTER; a_dims: POINTER; a_rank: INTEGER)
 			-- Get all dimensions from OrtValue into pre-allocated int64_t buffer.
 		external
-			"C inline use %"onnxruntime_c_api.h%""
+			"C inline use %"onnxruntime_c_api.h%", <string.h>"
 		alias
 			"[
 				const OrtApi* api = (const OrtApi*)$a_api;
@@ -588,7 +600,11 @@ feature {NONE} -- C externals: OrtValue reading
 					api->ReleaseTypeInfo(type_info);
 					return;
 				}
-				api->GetDimensions(tensor_info, (int64_t*)$a_dims, (size_t)$a_rank);
+				status = api->GetDimensions(tensor_info, (int64_t*)$a_dims, (size_t)$a_rank);
+				if (status != NULL) {
+					api->ReleaseStatus(status);
+					memset($a_dims, 0, (size_t)$a_rank * sizeof(int64_t));
+				}
 				api->ReleaseTypeInfo(type_info);
 			]"
 		end
